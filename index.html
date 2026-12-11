@@ -113,6 +113,9 @@ header button{background:none;border:1px solid var(--line);border-radius:8px;pad
 .seatrow .seg button{padding:6px 10px;font-size:13px}
 .step{display:flex;align-items:center;gap:16px}
 .step button{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:#0004;font-size:22px}
+.roomcode{font-size:56px;font-weight:800;letter-spacing:12px;color:var(--acc);margin:4px 0 12px;padding-left:12px}
+.txt.code{text-align:center;font-size:28px;letter-spacing:10px;text-transform:uppercase;font-weight:700}
+.err{color:#ff7b7b;text-align:center;min-height:20px;font-size:14px}
 .step b{font-size:30px;color:var(--acc);min-width:44px;text-align:center}
 .var{display:block;width:100%;text-align:left;padding:12px;border-radius:14px;border:2px solid var(--line);background:#0003;margin-top:8px}
 .var.on{border-color:var(--acc);background:#ff8a3d1a}
@@ -164,10 +167,17 @@ header button{background:none;border:1px solid var(--line);border-radius:8px;pad
   <div class="tag">Quantas você faz?</div>
   <button class="big" id="newBtn">Nova partida</button>
   <button class="big alt" id="contBtn">Continuar partida</button>
+  <button class="big alt" id="onlineBtn">🌐 Jogar online</button>
   <button class="big alt" id="tutBtn">🎓 Aprenda a jogar</button>
   <button class="big alt" id="rulesBtn">📜 Regras</button>
   <button class="big alt" id="statsBtn">📊 Estatísticas</button>
   <div class="foot" id="menuFoot"></div>
+</div>
+
+<div class="screen page" id="onlineScreen">
+  <div class="topbar"><button class="back" data-menu>← Voltar</button><h2>Jogar online</h2></div>
+  <div class="scroll" id="onBody"></div>
+  <div class="bottom" id="onNav"></div>
 </div>
 
 <div class="screen page" id="setupScreen">
@@ -333,9 +343,9 @@ function resolve(plays){
 function newGame(){
   const N=OPT.players;
   const players=Array.from({length:N},(_,i)=>{
-    const s=i?OPT.seats[i-1]:null,human=!HEADLESS&&(i===0||s.human);
-    return {i,human,name:i===0?(OPT.name||'Você'):human?(s.name||`Jogador ${i+1}`):BOTS[i-1].n,
-      av:i===0?OPT.avatar:human?humAv(OPT.avatar,i):BOTS[i-1].a,lives:OPT.mode==='vidas'?OPT.lives:1,score:0,hand:[],bid:null,tricks:0};
+    const s=i?OPT.seats[i-1]:null,rem=OPT.online&&OPT.online[i-1],human=!HEADLESS&&(i===0||(!OPT.online&&s.human));
+    return {i,human,uid:rem?rem.uid:null,name:i===0?(OPT.name||'Você'):rem?rem.name:human?(s.name||`Jogador ${i+1}`):BOTS[i-1].n,
+      av:i===0?OPT.avatar:rem?rem.av:human?humAv(OPT.avatar,i):BOTS[i-1].a,lives:OPT.mode==='vidas'?OPT.lives:1,score:0,hand:[],bid:null,tricks:0};
   });
   G={N,players,dealer:Math.random()*N|0,n:0,dir:1,round:0,mani:null,vira:null,plays:[],res:null,pending:0,turn:-1,phase:'idle',
      viewer:0,hide:false,multi:players.filter(p=>p.human).length>1,paused:false};
@@ -425,7 +435,8 @@ async function humanTurn(pi,g){
 function afterHuman(){if(G.multi){G.hide=true;render()}}
 
 // Salva o estado a cada lance, para o "Continuar" retomar exatamente do mesmo ponto.
-function save(g){if(!HEADLESS&&G===g)store('ferrou-save',snapshot())}
+const canSave=()=>!HEADLESS&&!OPT.online;
+function save(g){if(canSave()&&G===g)store('ferrou-save',snapshot())}
 async function playRound(resume){
   const g=G;
   if(resume&&G.rs){
@@ -453,7 +464,8 @@ async function playRound(resume){
       const pi=order[R.k],P=G.players[pi],forb=OPT.pe&&R.k===order.length-1?n-R.sum:-1;
       G.turn=pi;render();
       let b;
-      if(P.human){await humanTurn(pi,g);b=await askBid(n,forb,R.sum);afterHuman()}
+      if(P.human){await humanTurn(pi,g);pubMsg(`Vez de ${esc(P.name)}…`);b=await askBid(n,forb,R.sum);afterHuman()}
+      else if(remoteOn(P)){b=await remoteAsk(pi,{t:'bid',n,forb,sum:R.sum},()=>botBid(pi,n,forb,order));if(G!==g)throw ABORT}
       else{await sleep(700);b=botBid(pi,n,forb,order)}
       P.bid=b;R.sum+=b;R.k++;save(g);msg(`${esc(P.name)} pediu ${b}`);render();
     }
@@ -468,8 +480,12 @@ async function playRound(resume){
       let c;
       if(P.human){
         await humanTurn(pi,g);
-        msg(G.pending?`Sua vez — esta queda vale ${G.pending+1}!`:'Sua vez: toque numa carta');
+        pubMsg(`Vez de ${esc(P.name)}…`);
+        msg(G.pending?`Sua vez — esta queda vale ${G.pending+1}!`:'Sua vez: toque numa carta',1);
         c=await askCard();afterHuman();
+      }else if(remoteOn(P)){
+        const k=seq.length-R.ti-1;
+        c=await remoteAsk(pi,{t:'card'},()=>choosePlay(P.hand,G.plays,P.bid>P.tricks,k,pi,OPT.diff));if(G!==g)throw ABORT;
       }else{await sleep(750);c=choosePlay(P.hand,G.plays,P.bid>P.tricks,seq.length-R.ti-1,pi,OPT.diff)}
       P.hand.splice(P.hand.findIndex(x=>x===c||(x.j?c.j:(x.r===c.r&&x.s===c.s))),1);G.plays.push({p:pi,c});R.ti++;save(g);render();
     }
@@ -513,29 +529,34 @@ function result(){
   const m=Math.max(...G.players.map(p=>p.lives)),ws=G.players.filter(p=>p.lives===m);
   return ws.length===1?{w:ws[0],text:`🏆 ${winName(ws[0])} (perdeu menos)!`}:{w:null,text:'Todo mundo se ferrou — empate!'};
 }
-const winName=p=>p.i===0&&!G.multi&&p.human?'Você venceu':`${esc(p.name)} venceu`;
+const winName=p=>p.i===0&&!G.multi&&!OPT.online&&p.human?'Você venceu':`${esc(p.name)} venceu`;
 
 async function runGame(resume){
   if(!resume)newGame();
   const g=G;render();
   let res=!!resume;
   while(true){
-    if(!res&&!HEADLESS)store('ferrou-save',snapshot());
+    if(!res&&canSave())store('ferrou-save',snapshot());
     const lines=await playRound(res);res=false;
-    if(!HEADLESS)store('ferrou-save',snapshot());
+    if(canSave())store('ferrou-save',snapshot());
     if(!isOver()){
-      if(!HEADLESS){await showModal(`<h2>Fim da rodada ${G.round}${OPT.mode==='pontos'?` de ${OPT.rounds}`:''}</h2><ul>${lines.join('')}</ul>`,[{t:'Próxima rodada'}]);if(G!==g)throw ABORT}
+      if(!HEADLESS){
+        const h=`<h2>Fim da rodada ${G.round}${OPT.mode==='pontos'?` de ${OPT.rounds}`:''}</h2><ul>${lines.join('')}</ul>`;
+        hostModal(h,false);
+        await showModal(h,[{t:'Próxima rodada'}]);if(G!==g)throw ABORT;
+      }
       continue;
     }
     const r=result();
     if(HEADLESS)return {winner:r.text,rounds:G.round};
-    store('ferrou-save',null);
+    if(canSave())store('ferrou-save',null);
+    hostModal(`<h2>Fim de jogo</h2><ul>${lines.join('')}</ul><h2 style="margin-top:10px">${r.text}</h2>`,true);
     STATS.games++;
     if(r.w&&r.w.i===0){STATS.wins++;STATS.streak++;STATS.best=Math.max(STATS.best,STATS.streak)}else STATS.streak=0;
     store('ferrou-stats',STATS);
     const v=await showModal(`<h2>Fim de jogo</h2><ul>${lines.join('')}</ul><h2 style="margin-top:10px">${r.text}</h2>`,[{t:'Jogar de novo',v:'again'},{t:'Menu',v:'menu',sec:1}]);
     if(G!==g)throw ABORT;
-    return v==='again'?startGame(OPT):goMenu();
+    return v==='again'?(ON.host?startOnline():startGame(OPT)):goMenu();
   }
 }
 function launch(resume){
@@ -546,7 +567,8 @@ function startGame(cfg){OPT=clone(cfg);launch(false)}
 function continueGame(){const s=load('ferrou-save',null);if(!s)return;OPT=s.opt;G=s.g;launch(true)}
 
 // ---------- Mesa ----------
-function msg(t){if(!HEADLESS)$('msg').innerHTML=t}
+// priv: mensagem só para quem está neste aparelho (não vai para os outros no online).
+function msg(t,priv){if(HEADLESS)return;$('msg').innerHTML=t;if(!priv)pubMsg(t)}
 function cardHTML(c,cls=''){
   if(c==='back')return `<div class="card back ${cls}"></div>`;
   if(c.j)return `<div class="card joker ${cls}"><span class="r">🃏</span></div>`;
@@ -593,10 +615,11 @@ function render(){
   const idx=me.hand.map((c,i)=>i).sort((a,b)=>str(me.hand[a])-str(me.hand[b]));
   $('hand').className=(G.awaitCard?'active ':'')+(me.hand.length>8?'many':'');
   $('hand').innerHTML=idx.map(i=>cardHTML(testa()||G.hide?'back':me.hand[i]).replace('<div ',`<div data-i="${i}" `)).join('');
+  queuePush();
 }
 function askBid(n,forb,sum){
   return new Promise(res=>{
-    msg(`Seu palpite (${n} carta${n>1?'s':''}). Já pediram: ${sum}.`+(forb>=0&&forb<=n?` Você é o pé: não pode pedir ${forb}.`:''));
+    msg(`Seu palpite (${n} carta${n>1?'s':''}). Já pediram: ${sum}.`+(forb>=0&&forb<=n?` Você é o pé: não pode pedir ${forb}.`:''),1);
     const b=$('btns');b.innerHTML='';
     for(let v=0;v<=n;v++){
       const bt=document.createElement('button');bt.textContent=v;bt.disabled=v===forb;
@@ -635,6 +658,7 @@ ${o.mode==='pontos'?`<li><b>Pontos</b>: acertou o palpite ganha 10 + o palpite; 
 function hideScreens(){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('show'));$('btns').innerHTML='';$('msg').innerHTML='';$('modal').style.display='none'}
 function show(id){hideScreens();$(id).classList.add('show')}
 function goMenu(){
+  leaveRoom();
   G=null;show('menuScreen');
   $('contBtn').style.display=load('ferrou-save',null)?'':'none';
   $('menuFoot').textContent=STATS.games?`Partidas: ${STATS.games} · Vitórias: ${STATS.wins}`:'';
@@ -653,7 +677,10 @@ function renderSetup(){
       :`<b>${BOTS[i-1].n}</b><small>bot</small><span class="sp"></span>`}${seg('seat:'+i,[['ia','Bot'],['hum','Pessoa']],s.human?'hum':'ia')}</div>`;
   }
   const multi=c.seats.slice(0,N-1).some(s=>s.human);
-  body.innerHTML=`
+  const on=!!ON.code;
+  body.innerHTML=(on?`<div class="sec"><h3>Bots</h3><p class="d">Os lugares vazios da mesa são completados por bots.</p>
+    <div class="lbl">Dificuldade dos bots</div>
+    ${seg('diff',[['facil','Fácil'],['medio','Médio'],['dificil','Difícil']],c.diff)}<p class="d">${DIFF_TXT[c.diff]}</p></div>`:`
   <div class="sec"><h3>Você</h3>
     <input class="txt" data-name="0" placeholder="Seu nome" value="${esc(c.name)}" maxlength="12">
     <div class="avs">${AVATARS.map(a=>`<button data-av="${a}" class="${a===c.avatar?'on':''}" aria-label="Personagem">${avHTML(a)}</button>`).join('')}</div></div>
@@ -663,7 +690,7 @@ function renderSetup(){
     ${multi?'<p class="d">📱 <b>Passa-e-joga:</b> na vez de cada pessoa, o jogo esconde as cartas e pede para passar o celular.</p>':''}
     <div class="lbl">Dificuldade dos bots</div>
     ${seg('diff',[['facil','Fácil'],['medio','Médio'],['dificil','Difícil']],c.diff)}
-    <p class="d">${DIFF_TXT[c.diff]}</p></div>
+    <p class="d">${DIFF_TXT[c.diff]}</p></div>`)+`
   <div class="sec"><h3>Modo de jogo</h3>
     ${seg('mode',[['vidas','❤ Vidas'],['pontos','★ Pontos']],c.mode)}
     ${c.mode==='vidas'
@@ -683,6 +710,8 @@ function renderSetup(){
     ${tog('pe','Regra do pé','O último não pode fechar a soma dos palpites')}</div>
   <div class="sec"><h3>Velocidade dos bots</h3>${seg('speed',[['lento','Lenta'],['normal','Normal'],['rapido','Rápida']],c.speed)}</div>`;
   body.scrollTop=sc;
+  $('startBtn').textContent=on?'Voltar para a sala':'Começar partida';
+  $('setupScreen').querySelector('.topbar h2').textContent=on?'Regras da partida':'Nova partida';
 }
 
 const TUT=[
@@ -711,6 +740,184 @@ function renderTut(){
     (last?'<button class="big" data-train>Jogar um treino</button>':'<button class="big" data-tut="1">Próximo</button>');
 }
 
+// ---------- Online (Firebase Realtime Database) ----------
+// O anfitrião roda o jogo e publica a mesa; os outros só mostram a mesa e mandam suas jogadas.
+// Cole aqui a configuração do seu projeto Firebase (veja LEIAME-ONLINE.md).
+const FIREBASE_CONFIG={apiKey:"AIzaSyCqYvgJXJ8DodS6VsHlwBvv-JWkqOILztE",authDomain:"ferrou-b7d66.firebaseapp.com",
+  databaseURL:"https://ferrou-b7d66-default-rtdb.firebaseio.com",projectId:"ferrou-b7d66",storageBucket:"ferrou-b7d66.firebasestorage.app",
+  messagingSenderId:"23945631412",appId:"1:23945631412:web:a7b3ba699f11684932e9e1"};
+const FB_SDK='https://www.gstatic.com/firebasejs/10.12.2/';
+const ON={db:null,uid:null,code:null,ref:null,host:false,hostUid:null,players:{},total:4,invite:'',
+  msg:'',ask:null,askId:0,waiter:null,modal:null,modalId:0,answered:0,bidAsk:0,seenModal:0,pushQ:false,inGame:false,hostGone:null};
+const ASK_TIMEOUT=90000;
+const remoteOn=P=>!!(OPT.online&&P.uid&&ON.players[P.uid]);
+function pubMsg(t){if(ON.host){ON.msg=t;queuePush()}}
+function queuePush(){if(!ON.host||!ON.ref||ON.pushQ)return;ON.pushQ=true;setTimeout(()=>{ON.pushQ=false;pushState()},0)}
+function pushState(){
+  if(!ON.host||!ON.ref||!G)return;
+  const plays=G.plays.map(p=>({p:p.p,c:p.c}));
+  const res=G.res?{w:G.plays.indexOf(G.res.w),d:G.plays.map((p,i)=>G.res.dead.has(p)?i:-1).filter(i=>i>=0)}:null;
+  const g={...G,plays,res,rs:null,awaitCard:null,_q:null,_ck:null,paused:false,hide:false};
+  ON.ref.child('state').set(JSON.stringify({opt:OPT,g,msg:ON.msg,ask:ON.ask,modal:ON.modal}));
+}
+function hostModal(html,end){if(ON.host){ON.modal={id:++ON.modalId,html,end};if(end)ON.ref.child('status').set('lobby');queuePush()}}
+function remoteAsk(pi,a,fallback){
+  const P=G.players[pi];pubMsg(`Vez de ${esc(P.name)}…`);$('msg').innerHTML=`Vez de ${esc(P.name)}…`;
+  return new Promise(res=>{
+    const w={pi,id:++ON.askId,a,res,fallback,g:G};
+    ON.waiter=w;ON.ask={...a,seat:pi,id:w.id};
+    w.timer=setTimeout(()=>{if(ON.waiter===w)finishWait(fallback())},ASK_TIMEOUT);
+    render();
+  });
+}
+function finishWait(v){const w=ON.waiter;if(!w)return;clearTimeout(w.timer);ON.waiter=null;ON.ask=null;w.res(v)}
+function onMove(m){
+  const w=ON.waiter;if(!w||!m||m.id!==w.id||G!==w.g)return;
+  const P=G.players[w.pi];if(m.uid!==P.uid)return;
+  let v;
+  if(w.a.t==='bid'){v=+m.v;if(!(Number.isInteger(v)&&v>=0&&v<=w.a.n&&v!==w.a.forb))return}
+  else{v=P.hand[+m.v];if(!v)return}
+  finishWait(v);
+}
+function myUid(){let u=load('ferrou-uid',null);if(!u){u=Math.random().toString(36).slice(2,12);store('ferrou-uid',u)}return u}
+function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>rej(new Error('net'));document.head.appendChild(s)})}
+async function fbInit(){
+  if(ON.db)return ON.db;
+  if(!window.firebase){await loadScript(FB_SDK+'firebase-app-compat.js');await loadScript(FB_SDK+'firebase-database-compat.js')}
+  if(!firebase.apps.length)firebase.initializeApp(FIREBASE_CONFIG);
+  ON.db=firebase.database();ON.uid=myUid();
+  // Ao reconectar, volta a marcar presença (o servidor apaga quando a conexão cai).
+  ON.db.ref('.info/connected').on('value',s=>{if(s.val()&&ON.ref)setPresence()});
+  return ON.db;
+}
+function setPresence(){
+  const me=ON.ref.child('players/'+ON.uid);
+  me.onDisconnect().remove();
+  return me.set({name:(CFG.name||'Jogador').slice(0,12),av:CFG.avatar,t:firebase.database.ServerValue.TIMESTAMP});
+}
+function rndCode(){const A='ABCDEFGHJKLMNPQRSTUVWXYZ';let c='';for(let i=0;i<4;i++)c+=A[Math.random()*A.length|0];return c}
+async function createRoom(){
+  const db=await fbInit();
+  db.ref('rooms').orderByChild('t').endAt(Date.now()-6*3600e3).limitToFirst(25).get()
+    .then(s=>s.forEach(c=>{c.ref.remove()})).catch(()=>{});
+  let code;
+  for(let k=0;k<6;k++){code=rndCode();if(!(await db.ref('rooms/'+code+'/host').get()).exists())break}
+  ON.code=code;ON.host=true;ON.hostUid=ON.uid;ON.ref=db.ref('rooms/'+code);ON.total=Math.max(2,CFG.players);
+  await ON.ref.set({host:ON.uid,status:'lobby',t:firebase.database.ServerValue.TIMESTAMP});
+  await setPresence();
+  ON.ref.child('players').on('value',s=>{ON.players=s.val()||{};onPlayers()});
+  ON.ref.child('move').on('value',s=>onMove(s.val()));
+}
+async function joinRoom(code){
+  const db=await fbInit();
+  code=String(code||'').toUpperCase().replace(/[^A-Z]/g,'');
+  if(code.length!==4)throw new Error('Digite o código de 4 letras.');
+  const ref=db.ref('rooms/'+code),s=await ref.get();
+  if(!s.exists())throw new Error('Sala não encontrada. Confira o código.');
+  const v=s.val(),pl=v.players||{};
+  if(v.host===ON.uid)throw new Error('Essa sala foi criada por você neste aparelho. Crie uma nova.');
+  if(v.status!=='lobby'){
+    let seat=false;try{seat=JSON.parse(v.state).g.players.some(p=>p.uid===ON.uid)}catch(e){}
+    if(!seat)throw new Error('Essa partida já começou.');
+  }else if(!pl[ON.uid]&&Object.keys(pl).length>=MAXP)throw new Error('A sala está cheia.');
+  ON.code=code;ON.host=false;ON.hostUid=v.host;ON.ref=ref;
+  await setPresence();
+  ref.child('players').on('value',s=>{ON.players=s.val()||{};onPlayers()});
+  ref.child('host').on('value',s=>{if(!s.exists()&&ON.code===code)roomClosed('O anfitrião encerrou a sala.')});
+  ref.child('state').on('value',s=>onState(s.val()));
+}
+function leaveRoom(){
+  if(!ON.ref)return;
+  const ref=ON.ref;
+  ref.off();ref.child('players').off();ref.child('move').off();ref.child('host').off();ref.child('state').off();
+  if(ON.host)ref.remove();else{ref.child('players/'+ON.uid).onDisconnect().cancel();ref.child('players/'+ON.uid).remove()}
+  if(ON.waiter)clearTimeout(ON.waiter.timer);
+  clearTimeout(ON.hostGone);
+  Object.assign(ON,{code:null,ref:null,host:false,hostUid:null,players:{},msg:'',ask:null,waiter:null,modal:null,answered:0,bidAsk:0,seenModal:0,inGame:false});
+}
+async function roomClosed(t){leaveRoom();goMenu();await showModal(`<h2>Sala encerrada</h2><p>${t}</p>`,[{t:'OK'}])}
+function onPlayers(){
+  if(ON.host){
+    const w=ON.waiter;
+    if(w&&G===w.g&&!ON.players[G.players[w.pi].uid])finishWait(w.fallback());
+  }else{
+    clearTimeout(ON.hostGone);
+    if(!ON.players[ON.hostUid])ON.hostGone=setTimeout(()=>{if(ON.code&&!ON.players[ON.hostUid])roomClosed('O anfitrião perdeu a conexão.')},30000);
+  }
+  if($('onlineScreen').classList.contains('show'))renderOnline();
+}
+function sendMove(id,v){ON.answered=id;ON.ref.child('move').set({id,v,uid:ON.uid})}
+function onState(str){
+  if(!str||ON.host||!ON.code)return;
+  let s;try{s=JSON.parse(str)}catch(e){return}
+  const me=s.g.players.findIndex(p=>p.uid===ON.uid);if(me<0)return;
+  if(!ON.inGame){ON.inGame=true;hideScreens()}
+  OPT=s.opt;const g=s.g;g.viewer=me;
+  if(g.res){const r=g.res;g.res={w:g.plays[r.w]||null,dead:new Set(r.d.map(i=>g.plays[i]))}}
+  G=g;
+  const ask=s.ask&&s.ask.seat===me&&s.ask.id!==ON.answered?s.ask:null;
+  if(ON.bidAsk&&(!ask||ask.id!==ON.bidAsk)){ON.bidAsk=0;$('btns').innerHTML=''}
+  if(ask&&ask.t==='card'){
+    G.awaitCard=c=>sendMove(ask.id,G.players[me].hand.indexOf(c));
+    msg(G.pending?`Sua vez — esta queda vale ${G.pending+1}!`:'Sua vez: toque numa carta',1);
+  }else if(ask&&ask.t==='bid'){
+    if(ON.bidAsk!==ask.id){ON.bidAsk=ask.id;askBid(ask.n,ask.forb,ask.sum).then(v=>{ON.bidAsk=0;sendMove(ask.id,v)})}
+  }else msg(s.msg||'',1);
+  render();
+  if(s.modal&&s.modal.id!==ON.seenModal){
+    ON.seenModal=s.modal.id;
+    showModal(s.modal.html+(s.modal.end?'<p style="margin-top:8px">Se o anfitrião começar outra, você entra automaticamente.</p>':''),
+      s.modal.end?[{t:'Ficar na sala'},{t:'Sair da sala',v:'menu',sec:1}]:[{t:'OK'}]).then(v=>{if(v==='menu')goMenu()});
+  }
+}
+const SHARE_BASE=typeof location!=='undefined'&&/^https?:$/.test(location.protocol)&&!/^(localhost|127\.)/.test(location.hostname)?location.origin+location.pathname:'';
+async function shareInvite(){
+  const url=SHARE_BASE?SHARE_BASE+'?sala='+ON.code:'',text=`Bora jogar Ferrou! Sala ${ON.code}`;
+  if(navigator.share){try{await navigator.share(url?{title:'Ferrou!',text,url}:{title:'Ferrou!',text})}catch(e){}return}
+  const t=url?`${text}: ${url}`:text;
+  try{await navigator.clipboard.writeText(t);$('shareMsg').textContent='Convite copiado! Cole no chat do pessoal.'}
+  catch(e){$('shareMsg').textContent=t}
+}
+function openOnline(){show('onlineScreen');renderOnline()}
+function renderOnline(){
+  const b=$('onBody'),nav=$('onNav');
+  if(!FIREBASE_CONFIG){
+    b.innerHTML='<div class="sec"><h3>Online ainda não configurado</h3><p class="d">Quem publicou o jogo precisa colocar a configuração do Firebase no arquivo. Veja o guia LEIAME-ONLINE.</p></div>';
+    nav.innerHTML='';return;
+  }
+  if(!ON.code){
+    b.innerHTML=`<div class="sec"><h3>Você</h3>
+      <input class="txt" data-oname placeholder="Seu nome" value="${esc(CFG.name)}" maxlength="12">
+      <div class="avs">${AVATARS.map(a=>`<button data-av="${a}" class="${a===CFG.avatar?'on':''}" aria-label="Personagem">${avHTML(a)}</button>`).join('')}</div></div>
+    <div class="sec"><h3>Entrar numa sala</h3>
+      <input class="txt code" id="codeIn" placeholder="CÓDIGO" maxlength="4" autocapitalize="characters" autocomplete="off" value="${esc(ON.invite)}">
+      <button class="big" id="joinBtn" style="width:100%;margin-top:10px">Entrar</button></div>
+    <div class="sec"><h3>Criar uma sala</h3>
+      <p class="d">Você é o anfitrião: escolhe as regras e manda o convite. Lugares vazios viram bots.</p>
+      <button class="big alt" id="hostBtn" style="width:100%;margin-top:10px">Criar sala</button></div>
+    <p class="err" id="onErr"></p>`;
+    nav.innerHTML='';return;
+  }
+  const ps=Object.entries(ON.players).sort((a,c)=>(a[1].t||0)-(c[1].t||0));
+  ON.total=Math.max(ON.total,ps.length,2);
+  b.innerHTML=`<div class="sec" style="text-align:center"><div class="lbl">Código da sala</div><div class="roomcode">${esc(ON.code)}</div>
+      <button class="big alt" id="shareBtn" style="width:100%">Convidar amigos</button><p class="d" id="shareMsg"></p></div>
+    <div class="sec"><h3>Na sala <small>(${ps.length} de ${MAXP})</small></h3>
+      ${ps.map(([u,p])=>`<div class="seatrow${u===ON.uid?' me':''}">${avHTML(p.av)}<b>${esc(p.name)}</b><small>${u===ON.hostUid?'anfitrião':u===ON.uid?'você':''}</small></div>`).join('')}
+      ${ON.host?`<div class="lbl">Lugares na mesa (os vazios viram bots)</div>
+      <div class="step" data-on="total"><button data-d="-1">−</button><b>${ON.total}</b><button data-d="1">+</button></div>
+      <button class="big alt" id="onRules" style="width:100%;margin-top:14px">Regras da partida</button>`
+      :'<p class="d">Esperando o anfitrião começar…</p>'}</div>`;
+  nav.innerHTML=ON.host?'<button class="big" id="onStart">Começar partida</button>':'';
+}
+function startOnline(){
+  const list=Object.entries(ON.players).filter(([u])=>u!==ON.uid).sort((a,c)=>(a[1].t||0)-(c[1].t||0)).slice(0,MAXP-1);
+  const o=clone(CFG);o.name=(CFG.name||'Anfitrião').slice(0,12);o.players=Math.min(MAXP,Math.max(2,ON.total,list.length+1));
+  o.online=list.map(([uid,p])=>({uid,name:String(p.name||'Jogador').slice(0,12),av:String(p.av||'')}));
+  ON.ref.child('status').set('playing');ON.ref.child('move').remove();
+  startGame(o);
+}
+
 if(!HEADLESS){
   $('fan').innerHTML=[{r:'3',s:'♥'},{j:1},{r:'4',s:'♣'}].map((c,i)=>cardHTML(c).replace('class="card',`style="transform:translateX(-50%) rotate(${(i-1)*16}deg)" class="card`)).join('');
   $('hand').onclick=e=>{
@@ -730,8 +937,32 @@ if(!HEADLESS){
       [{t:'Fechar'},{t:'Zerar estatísticas',v:'reset',sec:1}]);
     if(v==='reset'){STATS={games:0,wins:0,streak:0,best:0,bids:0,exact:0};store('ferrou-stats',STATS);goMenu()}
   };
-  document.querySelectorAll('[data-menu]').forEach(b=>b.onclick=goMenu);
-  $('startBtn').onclick=()=>{store('ferrou-save',null);startGame(CFG)};
+  document.querySelectorAll('[data-menu]').forEach(b=>b.onclick=()=>ON.code&&$('setupScreen').classList.contains('show')?openOnline():goMenu());
+  $('startBtn').onclick=()=>{if(ON.code)return openOnline();store('ferrou-save',null);startGame(CFG)};
+  $('onlineBtn').onclick=openOnline;
+  const ob=$('onBody');
+  ob.addEventListener('click',async e=>{
+    const b=e.target.closest('button');if(!b)return;
+    const err=t=>{const el=$('onErr');if(el)el.textContent=t};
+    if(b.dataset.av){CFG.avatar=b.dataset.av;saveCfg();ob.querySelectorAll('[data-av]').forEach(x=>x.classList.toggle('on',x===b));return}
+    if(b.id==='joinBtn'||b.id==='hostBtn'){
+      if(!(CFG.name||'').trim())return err('Digite seu nome primeiro.');
+      ob.querySelectorAll('.big').forEach(x=>x.disabled=true);err('Conectando…');
+      try{b.id==='hostBtn'?await createRoom():await joinRoom($('codeIn').value);ON.invite=''}
+      catch(x){leaveRoom();renderOnline();return err(x.message==='net'?'Sem conexão com a internet.':x.message||'Não deu para conectar. Tente de novo.')}
+      return renderOnline();
+    }
+    if(b.id==='shareBtn')return shareInvite();
+    if(b.id==='onRules'){renderSetup();return show('setupScreen')}
+    const st=b.closest('[data-on]');
+    if(st){ON.total=Math.max(Object.keys(ON.players).length,2,Math.min(MAXP,ON.total+(+b.dataset.d)));renderOnline()}
+  });
+  ob.addEventListener('input',e=>{
+    if(e.target.dataset.oname!==undefined){CFG.name=e.target.value;saveCfg()}
+    if(e.target.id==='codeIn')ON.invite=e.target.value.toUpperCase();
+  });
+  ob.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='codeIn')$('joinBtn').click()});
+  $('onNav').onclick=e=>{if(e.target.id==='onStart')startOnline()};
   $('tutNav').onclick=e=>{
     const b=e.target.closest('button');if(!b)return;
     if(b.dataset.train!==undefined)return startGame({...clone(DEF),players:3,diff:'facil',name:CFG.name,avatar:CFG.avatar,speed:CFG.speed});
@@ -757,8 +988,15 @@ if(!HEADLESS){
     saveCfg();
   });
   $('menuBtn').onclick=async()=>{
-    if(!G)return;G.paused=true;
-    const v=await showModal('<h2>Jogo pausado</h2><p>Se sair, a partida fica salva e continua exatamente de onde parou.</p>',[{t:'Continuar',v:'go'},{t:'Regras',v:'rules',sec:1},{t:'Sair para o menu',v:'menu',sec:1}]);
+    if(!G)return;
+    if(ON.code&&!ON.host){
+      const v=await showModal('<h2>Sala online</h2><p>Se sair, um bot assume o seu lugar.</p>',[{t:'Continuar',v:'go'},{t:'Regras',v:'rules',sec:1},{t:'Sair da sala',v:'menu',sec:1}]);
+      if(v==='rules')await showModal(rulesHTML(OPT),[{t:'Voltar ao jogo'}]);
+      if(v==='menu')goMenu();
+      return;
+    }
+    G.paused=true;
+    const v=await showModal(ON.code?'<h2>Jogo pausado</h2><p>Você é o anfitrião: se sair, a sala é encerrada para todos.</p>':'<h2>Jogo pausado</h2><p>Se sair, a partida fica salva e continua exatamente de onde parou.</p>',[{t:'Continuar',v:'go'},{t:'Regras',v:'rules',sec:1},{t:'Sair para o menu',v:'menu',sec:1}]);
     if(v==='rules')await showModal(rulesHTML(OPT),[{t:'Voltar ao jogo'}]);
     if(v==='menu')return goMenu();
     if(G)G.paused=false;
@@ -775,6 +1013,8 @@ if(!HEADLESS){
     CapApp.exitApp();
   });
   goMenu();
+  const sala=new URLSearchParams(location.search).get('sala');
+  if(sala){ON.invite=sala.toUpperCase().replace(/[^A-Z]/g,'').slice(0,4);openOnline()}
 }
 </script>
 </body>
