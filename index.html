@@ -664,7 +664,8 @@ function pickCard(c){
 // Chegou a vez de jogar uma carta neste aparelho.
 function beginCardTurn(play){
   G.awaitCard=play;
-  const me=G.players[G.viewer],pre=PRE&&me.hand.find(c=>ckey(c)===PRE);PRE=null;
+  const me=G.players[G.viewer];let pre=PRE&&me.hand.find(c=>ckey(c)===PRE);PRE=null;
+  if(!pre&&me.hand.length===1)pre=me.hand[0];
   if(pre){setTimeout(()=>{if(G&&G.awaitCard)pickCard(G.players[G.viewer].hand.find(c=>ckey(c)===ckey(pre)))},450);return}
   fx('Sua vez!');
   msg(G.pending?`Sua vez — esta queda vale ${G.pending+1}!`:'Sua vez: toque numa carta',1);
